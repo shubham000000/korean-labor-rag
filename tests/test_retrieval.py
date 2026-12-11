@@ -18,3 +18,31 @@ def test_rrf_rewards_agreement():
     # 2 is ranked 2nd and 1st; 1 is ranked 1st and 3rd: agreement near the top wins
     assert rrf([[1, 2, 3], [2, 9, 1]])[0] == 2
     assert rrf([[1, 2], []]) == [1, 2]  # an empty list (English query, no keywords) changes nothing
+
+
+def test_vector_search_reconnects_after_dropped_connection(monkeypatch):
+    import psycopg
+
+    from labor_rag import retrieve
+
+    calls = []
+
+    def fake_search(conn, qvec, method, model, k):
+        calls.append(conn)
+        if conn == "dead":
+            raise psycopg.OperationalError("server closed the connection unexpectedly")
+        return ["hit"]
+
+    class Dead:
+        def close(self):
+            pass
+
+        def __eq__(self, other):
+            return other == "dead"
+
+    monkeypatch.setattr(retrieve, "search", fake_search)
+    monkeypatch.setattr(retrieve.db, "connect", lambda: "fresh")
+    r = object.__new__(retrieve.Retriever)
+    r.conn, r.method, r.model = Dead(), "article", "bge-m3"
+    assert r.vector(None, 5) == ["hit"]
+    assert r.conn == "fresh"

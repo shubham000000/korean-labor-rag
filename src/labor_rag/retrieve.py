@@ -1,9 +1,12 @@
 """Retrieval modes compared in the eval: vector, keyword, hybrid, hybrid + rerank."""
 
+import contextlib
 from dataclasses import dataclass
 
 import numpy as np
+import psycopg
 
+from labor_rag import db
 from labor_rag.keyword import BM25, tokenize
 from labor_rag.store import Hit, load_chunks, search
 
@@ -30,7 +33,14 @@ class Retriever:
         self.bm25 = BM25([tokenize(self.chunks[i].content) for i in self.ids])
 
     def vector(self, qvec: np.ndarray, k: int) -> list[Hit]:
-        return search(self.conn, qvec, self.method, self.model, k=k)
+        try:
+            return search(self.conn, qvec, self.method, self.model, k=k)
+        except psycopg.OperationalError:
+            # the Supabase pooler sometimes drops connections; reconnect once and retry
+            with contextlib.suppress(psycopg.Error):
+                self.conn.close()
+            self.conn = db.connect()
+            return search(self.conn, qvec, self.method, self.model, k=k)
 
     def keyword(self, question: str, k: int) -> list[Hit]:
         return [self.chunks[self.ids[i]] for i in self.bm25.top(tokenize(question), k)]
