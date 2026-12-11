@@ -10,7 +10,7 @@ production deployment on AWS.
 |---|---|---|
 | Language | Python 3.11 | |
 | API | FastAPI + Uvicorn | async, typed, auto docs |
-| Vector store | PostgreSQL + pgvector (AWS RDS) | one database for vectors, logs and feedback |
+| Database + vector store | Supabase (managed Postgres + pgvector), Seoul region | one database for vectors, logs and feedback; free tier, no local DB to run |
 | Embeddings (compare 2) | `BAAI/bge-m3` (open, multilingual) vs. an API embedding (OpenAI `text-embedding-3-large` or Cohere multilingual) | the core of the eval |
 | Korean text | `kiwipiepy` (morpheme splitting), sentence splitting | Korean-aware chunking vs. fixed-size |
 | Reranker (optional) | `BAAI/bge-reranker-v2-m3` | better top-k |
@@ -21,7 +21,7 @@ production deployment on AWS.
 | Observability | structured JSON logs, Langfuse (optional) | latency and cost per question |
 | Feedback + dashboard | thumbs up/down table in Postgres, Streamlit dashboard | |
 | Packaging | Docker, docker-compose locally | |
-| Cloud | AWS: ECR, ECS Fargate, RDS Postgres, Secrets Manager, CloudWatch | Seoul region `ap-northeast-2` |
+| Cloud | AWS: ECR, ECS Fargate, Secrets Manager, CloudWatch (database on Supabase) | Seoul region `ap-northeast-2` |
 | CI/CD | GitHub Actions | lint, test, build, deploy via OIDC |
 
 ## Evaluation plan
@@ -33,13 +33,24 @@ production deployment on AWS.
 
 Example questions are in `eval/questions.example.jsonl`.
 
+## Database setup (Supabase)
+
+1. Create a project at supabase.com and pick the **Seoul (ap-northeast-2)** region.
+2. In **SQL Editor**, run `supabase/migrations/0001_init.sql`. It enables pgvector and creates
+   `documents`, `chunks`, `query_logs`, `feedback` and the `match_chunks` search function.
+3. **Project Settings > Database > Connection string**: copy the **Session pooler** URL into
+   `.env` as `DATABASE_URL`. The direct connection is IPv6-only, which many networks lack.
+4. Never commit `.env` (it is in `.gitignore`). For deployment, put `DATABASE_URL` in
+   AWS Secrets Manager, not in GitHub.
+
+The dashboard can read `query_logs` and `feedback` straight from Supabase.
+
 ## Run locally
 
 ```bash
 python -m venv .venv && source .venv/bin/activate
 pip install -e ".[dev]"
-cp .env.example .env
-docker compose up db          # pgvector
+cp .env.example .env         # paste your Supabase connection string
 uvicorn labor_rag.api:app --reload
 pytest
 ```
