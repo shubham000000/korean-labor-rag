@@ -61,3 +61,12 @@ def search(conn, query_vec: np.ndarray, method: str, model: str, k: int = 5) -> 
         (query_vec, method, model, k),
     ).fetchall()
     return [Hit(*r) for r in rows]
+
+
+def load_chunks(conn, method: str, model: str) -> list[Hit]:
+    rows = conn.execute(
+        "select id, article_ids, content from chunks"
+        " where chunk_method = %s and embedding_model = %s order by id",
+        (method, model),
+    ).fetchall()
+    return [Hit(r[0], r[1], r[2], 0.0) for r in rows]
