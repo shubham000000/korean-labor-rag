@@ -23,7 +23,20 @@ def connect():
     url = settings().database_url
     if not url:
         raise RuntimeError("DATABASE_URL is not set; copy .env.example to .env")
-    # prepare_threshold=None: required for Supabase's transaction pooler (port 6543)
-    conn = psycopg.connect(url, prepare_threshold=None)
+    # prepare_threshold=None: required for Supabase's transaction pooler (port 6543).
+    # Keepalives + timeouts: some networks (e.g. IPv6 with NAT64) silently drop idle
+    # connections; without these a query on a dead connection waits forever instead of
+    # failing fast so the caller can reconnect.
+    conn = psycopg.connect(
+        url,
+        prepare_threshold=None,
+        connect_timeout=10,
+        keepalives=1,
+        keepalives_idle=15,
+        keepalives_interval=5,
+        keepalives_count=3,
+    )
+    conn.execute("set statement_timeout = '20s'")
+    conn.commit()
     register_vector(conn)
     return conn

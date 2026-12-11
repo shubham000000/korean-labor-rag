@@ -1,8 +1,137 @@
-from fastapi import FastAPI
+"""Web API and chat page.
 
-app = FastAPI(title="Korean Labor RAG")
+    uvicorn labor_rag.api:app --port 8000      # then open http://localhost:8000
+
+GET  /          chat page
+POST /ask       {"question": "..."} -> cited answer
+POST /feedback  {"query_id": 1, "helpful": true, "comment": "..."}
+GET  /health
+"""
+
+import re
+import threading
+import time
+from pathlib import Path
+
+from dotenv import load_dotenv
+from fastapi import FastAPI, HTTPException
+from fastapi.responses import FileResponse
+from pydantic import BaseModel, Field
+
+from labor_rag import db
+
+load_dotenv()
+
+STATIC = Path(__file__).parent / "static"
+METHOD, EMBED_MODEL, K = "article", "bge-m3", 5
+
+app = FastAPI(title="Korean Labor Law Assistant", version="0.1.0")
+
+_state: dict = {}
+_lock = threading.Lock()
+
+
+def _engine():
+    """Load the embedding model and keyword index once (about a minute on first use)."""
+    with _lock:
+        if "retriever" not in _state:
+            from labor_rag import embeddings
+            from labor_rag.retrieve import Retriever
+
+            _state["embedder"] = embeddings.get(EMBED_MODEL)
+            _state["retriever"] = Retriever(db.connect(), METHOD, EMBED_MODEL)
+    return _state["embedder"], _state["retriever"]
+
+
+@app.on_event("startup")
+def _warm_up() -> None:
+    threading.Thread(target=_engine, daemon=True).start()
+
+
+def law_url(article_id: str) -> str:
+    law, _, art = article_id.rpartition(" ")
+    return f"https://www.law.go.kr/법령/{law.replace(' ', '')}/{art}"
+
+
+class AskIn(BaseModel):
+    question: str = Field(min_length=2, max_length=500)
+
+
+class FeedbackIn(BaseModel):
+    query_id: int
+    helpful: bool
+    comment: str | None = Field(default=None, max_length=1000)
+
+
+@app.get("/")
+def page() -> FileResponse:
+    return FileResponse(STATIC / "index.html")
 
 
 @app.get("/health")
 def health() -> dict[str, str]:
-    return {"status": "ok"}
+    return {"status": "ok", "engine": "ready" if "retriever" in _state else "loading"}
+
+
+@app.post("/ask")
+def ask(body: AskIn) -> dict:
+    from labor_rag.answer import ANSWERERS, LLM_NAMES
+
+    t0 = time.time()
+    embedder, retriever = _engine()
+    q = body.question.strip()
+    qvec = embedder.embed([q], is_query=True)[0]
+    hits = retriever.hybrid(q, qvec, K)
+    try:
+        a = ANSWERERS["gemini"](q, hits)
+    except Exception as e:
+        raise HTTPException(503, f"The answer model is unavailable right now: {e}") from e
+    latency_ms = int((time.time() - t0) * 1000)
+    lang = "ko" if re.search(r"[가-힣]", q) else "en"
+
+    with db.connect() as conn:
+        query_id = conn.execute(
+            """insert into query_logs (question, lang, answer, chunk_ids, chunk_method,
+                   embedding_model, latency_ms, input_tokens, output_tokens, cost_usd)
+               values (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s) returning id""",
+            (
+                q,
+                lang,
+                a.text,
+                [h.chunk_id for h in hits],
+                METHOD,
+                EMBED_MODEL,
+                latency_ms,
+                a.input_tokens,
+                a.output_tokens,
+                a.cost_usd,
+            ),
+        ).fetchone()[0]
+
+    cited_docs = {c["document"] for c in a.citations}
+    return {
+        "query_id": query_id,
+        "answer": a.text,
+        "refused": a.refused,
+        "sources": [
+            {
+                "n": i,
+                "articles": [{"id": aid, "url": law_url(aid)} for aid in h.article_ids],
+                "text": h.content,
+                "cited": (i - 1) in cited_docs,
+            }
+            for i, h in enumerate(hits, 1)
+        ],
+        "model": LLM_NAMES["gemini"],
+        "latency_ms": latency_ms,
+    }
+
+
+@app.post("/feedback")
+def feedback(body: FeedbackIn) -> dict[str, bool]:
+    with db.connect() as conn:
+        conn.execute(
+            "insert into feedback (query_id, helpful, comment) values (%s, %s, %s)",
+            (body.query_id, body.helpful, body.comment),
+        )
+    return {"ok": True}

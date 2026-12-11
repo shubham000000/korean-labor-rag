@@ -1,0 +1,115 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Korean Labor Law Assistant · 근로기준법 도우미</title>
+<style>
+  :root { --ink:#1d2433; --muted:#5b6478; --line:#e3e6ee; --bg:#f6f7fb; --card:#fff; --accent:#2457d6; --ok:#1f8a4c; --warn:#a15c00; }
+  * { box-sizing:border-box; }
+  body { margin:0; font:16px/1.6 -apple-system, BlinkMacSystemFont, "Apple SD Gothic Neo", "Noto Sans KR", "Segoe UI", sans-serif; color:var(--ink); background:var(--bg); }
+  main { max-width:780px; margin:0 auto; padding:32px 20px 60px; }
+  h1 { font-size:24px; margin:0 0 4px; }
+  .sub { color:var(--muted); margin:0 0 20px; font-size:15px; }
+  form { display:flex; gap:8px; }
+  textarea { flex:1; resize:vertical; min-height:52px; padding:12px 14px; font:inherit; border:1px solid var(--line); border-radius:10px; background:var(--card); }
+  textarea:focus { outline:2px solid var(--accent); border-color:transparent; }
+  button { font:inherit; border:0; border-radius:10px; padding:0 18px; background:var(--accent); color:#fff; cursor:pointer; }
+  button:disabled { opacity:.5; cursor:wait; }
+  .examples { display:flex; flex-wrap:wrap; gap:6px; margin:12px 0 24px; }
+  .examples button { background:var(--card); color:var(--ink); border:1px solid var(--line); padding:6px 10px; font-size:14px; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:18px 20px; margin-bottom:16px; }
+  .q { font-weight:600; margin-bottom:8px; }
+  .answer { white-space:pre-wrap; }
+  .refused { color:var(--warn); }
+  sup a { color:var(--accent); text-decoration:none; font-weight:600; padding:0 1px; }
+  .meta { color:var(--muted); font-size:13px; margin-top:10px; display:flex; gap:12px; align-items:center; flex-wrap:wrap; }
+  .meta button { background:none; border:1px solid var(--line); color:var(--ink); padding:2px 10px; font-size:14px; }
+  .meta button.picked { border-color:var(--accent); background:#eef3ff; }
+  details { border-top:1px solid var(--line); padding:8px 0; }
+  details:first-of-type { margin-top:12px; }
+  summary { cursor:pointer; font-size:14px; }
+  summary .n { display:inline-block; min-width:22px; font-weight:600; color:var(--accent); }
+  summary .uncited { color:var(--muted); }
+  .src { white-space:pre-wrap; font-size:14px; color:#333; background:var(--bg); border-radius:8px; padding:10px 12px; margin:8px 0 4px; }
+  .src-link { font-size:13px; }
+  .notice { color:var(--muted); font-size:13px; margin-top:28px; }
+  .status { color:var(--muted); font-size:14px; }
+  .error { color:#b3261e; }
+</style>
+</head>
+<body>
+<main>
+  <h1>근로기준법 도우미 · Korean Labor Law Assistant</h1>
+  <p class="sub">연차, 퇴직금, 해고, 근로시간, 임금에 대해 한국어나 영어로 물어보세요. Ask in Korean or English. Every answer cites the law articles it is based on.</p>
+
+  <form id="f">
+    <textarea id="q" placeholder="예: 입사 1년 안 됐는데 연차 있어요? · e.g. How much is overtime pay?" required></textarea>
+    <button id="go" type="submit">Ask</button>
+  </form>
+  <div class="examples" id="ex"></div>
+  <div id="status" class="status"></div>
+  <div id="out"></div>
+
+  <p class="notice">일반적인 법률 정보이며 법률 자문이 아닙니다. 개별 사안은 고용노동부(☎1350) 또는 노무사와 상담하세요.
+  General information, not legal advice. Sources: 근로기준법, 근로자퇴직급여 보장법 and their 시행령 (current text from law.go.kr). Don't enter personal information.</p>
+</main>
+<script>
+const examples = [
+  "입사 1년 안 됐는데 연차 있어요?", "퇴직금은 어떤 근로자가 받을 수 있나요?", "야간근로 수당은 얼마나 더 받나요?",
+  "Can my employer fire me without notice?", "How long is maternity leave in Korea?", "How many days of paternity leave do fathers get?"
+];
+const $ = (id) => document.getElementById(id);
+const esc = (s) => s.replace(/[&<>"]/g, (c) => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+examples.forEach((t) => { const b = document.createElement("button"); b.type = "button"; b.textContent = t; b.onclick = () => { $("q").value = t; ask(); }; $("ex").append(b); });
+
+$("f").onsubmit = (e) => { e.preventDefault(); ask(); };
+$("q").addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); ask(); } });
+
+async function ask() {
+  const question = $("q").value.trim();
+  if (question.length < 2) return;
+  $("go").disabled = true;
+  $("status").textContent = "Searching the law and writing an answer… (the first question after starting takes about a minute)";
+  try {
+    const r = await fetch("/ask", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ question }) });
+    const data = await r.json();
+    if (!r.ok) throw new Error(data.detail || r.statusText);
+    render(question, data);
+    $("status").textContent = "";
+  } catch (err) {
+    $("status").innerHTML = `<span class="error">Error: ${esc(String(err.message || err))}</span>`;
+  } finally { $("go").disabled = false; }
+}
+
+function render(question, d) {
+  const id = `a${d.query_id}`;
+  let html = esc(d.answer).replace(/\[([\d,\s]+)\]/g, (_, nums) =>
+    nums.split(",").map((n) => n.trim()).filter(Boolean).map((n) => `<sup><a href="#${id}-s${n}" onclick="document.getElementById('${id}-s${n}').open=true">[${n}]</a></sup>`).join(""));
+  const sources = d.sources.map((s) => `
+    <details id="${id}-s${s.n}">
+      <summary><span class="n">[${s.n}]</span> <span class="${s.cited ? "" : "uncited"}">${s.articles.map((a) => esc(a.id)).join(", ")}${s.cited ? "" : " · retrieved, not cited"}</span></summary>
+      <div class="src">${esc(s.text)}</div>
+      ${s.articles.map((a) => `<a class="src-link" href="${a.url}" target="_blank" rel="noopener">${esc(a.id)} on law.go.kr ↗</a>`).join(" · ")}
+    </details>`).join("");
+  const card = document.createElement("div");
+  card.className = "card";
+  card.innerHTML = `
+    <div class="q">${esc(question)}</div>
+    <div class="answer ${d.refused ? "refused" : ""}">${html}</div>
+    ${sources}
+    <div class="meta">
+      <span>${(d.latency_ms / 1000).toFixed(1)} s · ${esc(d.model)}</span>
+      <span>Helpful?</span>
+      <button type="button" data-h="true">👍</button><button type="button" data-h="false">👎</button>
+    </div>`;
+  card.querySelectorAll(".meta button").forEach((b) => b.onclick = async () => {
+    card.querySelectorAll(".meta button").forEach((x) => x.classList.remove("picked"));
+    b.classList.add("picked");
+    await fetch("/feedback", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ query_id: d.query_id, helpful: b.dataset.h === "true" }) });
+  });
+  $("out").prepend(card);
+}
+</script>
+</body>
+</html>

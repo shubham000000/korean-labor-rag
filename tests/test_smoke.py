@@ -5,7 +5,7 @@ from labor_rag.chunking import fixed_size
 
 
 def test_health():
-    assert TestClient(app).get("/health").json() == {"status": "ok"}
+    assert TestClient(app).get("/health").json()["status"] == "ok"
 
 
 def test_fixed_size_covers_korean_text():
