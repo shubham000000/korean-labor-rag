@@ -10,3 +10,4 @@ data/private/
 models/
 outputs/
 mlruns/
+data/cache/
