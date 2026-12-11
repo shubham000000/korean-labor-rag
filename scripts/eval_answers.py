@@ -1,23 +1,23 @@
-"""Answer eval: Claude answers all 40 questions from the best retrieval setup, then a
-Claude grader compares each answer with the expected answer.
+"""Answer eval: an LLM answers all 40 questions from the best retrieval setup, then the same
+LLM grades each answer against the expected answer.
 
-    python scripts/eval_answers.py            # article chunks + hybrid retrieval, bge-m3
-    python scripts/eval_answers.py --limit 3  # quick smoke test
+    python scripts/eval_answers.py                # Gemini (free tier), article chunks + hybrid
+    python scripts/eval_answers.py --limit 3      # quick smoke test
+    python scripts/eval_answers.py --llm claude   # Claude: costs money (about US$1-3 for all 40)
 
-Costs real money (roughly US$1-3 for all 40 with claude-opus-5-5). Writes
-eval/results/answers.md and eval/results/answers.jsonl.
+Writes eval/results/answers_<llm>.md and .jsonl.
 """
 
 import argparse
 import json
 import statistics
+import time
 from pathlib import Path
 
-import anthropic
 import numpy as np
 
-from labor_rag import db, embeddings
-from labor_rag.answer import MODEL, answer
+from labor_rag import db, embeddings, gemini
+from labor_rag.answer import ANSWERERS, LLM_NAMES
 from labor_rag.retrieve import Retriever
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -42,19 +42,24 @@ GRADE_SCHEMA = {
 }
 
 
-def grade(client, q: dict, text: str) -> dict:
-    r = client.messages.create(
-        model=MODEL,
+def grade(llm: str, q: dict, text: str) -> dict:
+    prompt = GRADER.format(question=q["question"], reference=q["answer"], answer=text)
+    if llm == "gemini":
+        schema = {
+            "type": "OBJECT",
+            "properties": {"correct": {"type": "BOOLEAN"}, "reason": {"type": "STRING"}},
+            "required": ["correct", "reason"],
+        }
+        data, _ = gemini.generate_json(prompt, schema)
+        data["cost_usd"] = 0.0
+        return data
+    import anthropic
+
+    r = anthropic.Anthropic().messages.create(
+        model=LLM_NAMES["claude"],
         max_tokens=2000,
         output_config={"effort": "low", "format": {"type": "json_schema", "schema": GRADE_SCHEMA}},
-        messages=[
-            {
-                "role": "user",
-                "content": GRADER.format(
-                    question=q["question"], reference=q["answer"], answer=text
-                ),
-            }
-        ],
+        messages=[{"role": "user", "content": prompt}],
     )
     data = json.loads(next(b.text for b in r.content if b.type == "text"))
     data["cost_usd"] = (r.usage.input_tokens * 4 + r.usage.output_tokens * 20) / 1e6
@@ -66,6 +71,10 @@ def main() -> None:
     p.add_argument("--model", choices=list(embeddings.MODELS), default="bge-m3")
     p.add_argument("--method", default="article")
     p.add_argument("--limit", type=int, default=0)
+    p.add_argument("--llm", choices=list(ANSWERERS), default="gemini")
+    p.add_argument(
+        "--pause", type=float, default=4.0, help="seconds between calls (free-tier limits)"
+    )
     args = p.parse_args()
 
     questions = [json.loads(x) for x in (ROOT / "eval/questions.jsonl").open()]
@@ -80,15 +89,18 @@ def main() -> None:
         np.save(vec_path, vecs)
     vec_of = dict(zip(all_q, vecs, strict=True))
 
-    client = anthropic.Anthropic()
+    answer = ANSWERERS[args.llm]
     rows = []
     with db.connect() as conn:
         r = Retriever(conn, args.method, args.model)
         for q in questions:
             hits = r.hybrid(q["question"], vec_of[q["question"]], K)
-            a = answer(q["question"], hits, client)
+            a = answer(q["question"], hits)
+            time.sleep(args.pause)
             in_scope = bool(q["sources"])
-            g = grade(client, q, a.text) if in_scope and not a.refused else None
+            g = grade(args.llm, q, a.text) if in_scope and not a.refused else None
+            if g:
+                time.sleep(args.pause)
             rows.append(
                 {
                     "id": q["id"],
@@ -122,7 +134,7 @@ def main() -> None:
 
     out = ROOT / "eval/results"
     out.mkdir(parents=True, exist_ok=True)
-    with (out / "answers.jsonl").open("w") as f:
+    with (out / f"answers_{args.llm}.jsonl").open("w") as f:
         for row in rows:
             f.write(json.dumps(row, ensure_ascii=False) + "\n")
 
@@ -134,7 +146,7 @@ def main() -> None:
 
     lat = [x["latency_s"] for x in rows]
     lines = [
-        f"# Answer eval: {MODEL}, {args.method} chunks + hybrid retrieval ({args.model})\n",
+        f"# Answer eval: {LLM_NAMES[args.llm]}, {args.method} chunks + hybrid retrieval ({args.model})\n",
         f"{len(ins)} in-scope and {len(oos)} out-of-scope questions; top {K} chunks per question.\n",
         "| metric | all | ko | en |",
         "|---|---|---|---|",
@@ -178,8 +190,8 @@ def main() -> None:
                 why = "correct but cites none of the expected articles"
             snippet = x["answer"].replace("\n", " ")[:120]
             lines.append(f"| {x['id']} | {x['question']} | {snippet} | {why} |")
-    (out / "answers.md").write_text("\n".join(lines) + "\n")
-    print((out / "answers.md").read_text())
+    (out / f"answers_{args.llm}.md").write_text("\n".join(lines) + "\n")
+    print((out / f"answers_{args.llm}.md").read_text())
 
 
 if __name__ == "__main__":
