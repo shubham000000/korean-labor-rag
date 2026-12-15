@@ -1,5 +1,7 @@
 # Korean Labor RAG
 
+**Live demo:** https://korean-labor-rag-six.vercel.app · API docs: https://korean-labor-rag-six.vercel.app/docs
+
 A Korean–English question-answering assistant over public Korean employment rules
 (근로기준법, 고용노동부 FAQs on 연차 and 퇴직금), with citations, a measured evaluation, and a
 production deployment on AWS.
