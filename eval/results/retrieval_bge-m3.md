@@ -13,11 +13,13 @@
 | fixed | vector | 61% | 89% | 0.71 | 87% | 63% / 58% | 89% / 89% |
 | fixed | keyword | 32% | 42% | 0.35 | 42% | 63% / 0% | 84% / 0% |
 | fixed | hybrid | 66% | 89% | 0.75 | 87% | 74% / 58% | 89% / 89% |
+| fixed | hybrid+rerank | 68% | 82% | 0.72 | 79% | 74% / 63% | 84% / 79% |
 | article | vector | 68% | 87% | 0.76 | 84% | 63% / 74% | 84% / 89% |
 | article | keyword | 26% | 34% | 0.29 | 34% | 53% / 0% | 68% / 0% |
 | article | hybrid | 71% | 89% | 0.78 | 89% | 68% / 74% | 89% / 89% |
+| article | hybrid+rerank | 66% | 92% | 0.76 | 92% | 74% / 58% | 95% / 89% |
 
-Median time per question on this machine (excluding query embedding): vector 46 ms · keyword 2 ms · hybrid 46 ms.
+Median time per question on this machine (excluding query embedding): vector 69 ms · keyword 5 ms · hybrid 93 ms · hybrid+rerank 29012 ms.
 
 ## Misses (no source article in top 5)
 
@@ -26,9 +28,11 @@ Median time per question on this machine (excluding query embedding): vector 46 
 | fixed | vector | 4 | ko-04, ko-17, en-11, en-12 |
 | fixed | keyword | 22 | ko-04, ko-17, ko-19, en-01, en-02, en-03, en-04, en-05, en-06, en-07, en-08, en-09, en-10, en-11, en-12, en-13, en-14, en-15, en-16, en-17, en-18, en-19 |
 | fixed | hybrid | 4 | ko-04, ko-17, en-11, en-12 |
+| fixed | hybrid+rerank | 7 | ko-04, ko-08, ko-17, en-05, en-11, en-12, en-18 |
 | article | vector | 5 | ko-04, ko-05, ko-08, en-12, en-18 |
 | article | keyword | 25 | ko-01, ko-03, ko-04, ko-09, ko-17, ko-19, en-01, en-02, en-03, en-04, en-05, en-06, en-07, en-08, en-09, en-10, en-11, en-12, en-13, en-14, en-15, en-16, en-17, en-18, en-19 |
 | article | hybrid | 4 | ko-04, ko-09, en-12, en-18 |
+| article | hybrid+rerank | 3 | ko-04, en-12, en-18 |
 
 ### Misses of the best setup: article + hybrid
 

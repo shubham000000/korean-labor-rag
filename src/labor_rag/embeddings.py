@@ -71,7 +71,59 @@ class OpenAIEmbedding:
         return v / np.linalg.norm(v, axis=1, keepdims=True)
 
 
-MODELS = {"bge-m3": BgeM3, "openai-3-large": OpenAIEmbedding}
+class GeminiEmbedding:
+    """Gemini embeddings via the free-tier API, 1024 dims. Runs anywhere (no PyTorch), so this
+    is what the deployed site uses to embed questions."""
+
+    name = "gemini-embed"
+
+    def __init__(self, model: str | None = None, batch_size: int = 50):
+        import httpx
+
+        key = os.environ.get("GEMINI_API_KEY")
+        if not key:
+            raise RuntimeError("GEMINI_API_KEY is not set")
+        self.model = model or os.environ.get("GEMINI_EMBED_MODEL", "gemini-embedding-2")
+        self.client = httpx.Client(
+            base_url="https://generativelanguage.googleapis.com/v1beta",
+            headers={"x-goog-api-key": key},
+            timeout=120,
+        )
+        self.batch_size = batch_size
+
+    def _batch(self, texts: list[str], task: str) -> list[list[float]]:
+        import time
+
+        body = {
+            "requests": [
+                {
+                    "model": f"models/{self.model}",
+                    "content": {"parts": [{"text": t}]},
+                    "taskType": task,
+                    "outputDimensionality": DIM,
+                }
+                for t in texts
+            ]
+        }
+        for attempt in range(6):
+            r = self.client.post(f"/models/{self.model}:batchEmbedContents", json=body)
+            if r.status_code in (429, 500, 503):
+                time.sleep(min(60, 5 * 2**attempt))
+                continue
+            r.raise_for_status()
+            return [e["values"] for e in r.json()["embeddings"]]
+        raise RuntimeError("Gemini embedding API still rate-limited")
+
+    def embed(self, texts: list[str], *, is_query: bool = False) -> np.ndarray:
+        task = "RETRIEVAL_QUERY" if is_query else "RETRIEVAL_DOCUMENT"
+        out: list[list[float]] = []
+        for i in range(0, len(texts), self.batch_size):
+            out.extend(self._batch(texts[i : i + self.batch_size], task))
+        v = np.asarray(out, dtype=np.float32)
+        return v / np.linalg.norm(v, axis=1, keepdims=True)
+
+
+MODELS = {"bge-m3": BgeM3, "gemini-embed": GeminiEmbedding, "openai-3-large": OpenAIEmbedding}
 
 
 def get(name: str) -> Embedder:

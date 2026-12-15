@@ -8,7 +8,11 @@ import time
 
 import httpx
 
-MODEL = os.environ.get("GEMINI_MODEL", "gemini-3.5-flash")
+# Free-tier quotas are per model, so when one is used up we move to the next instead of waiting.
+MODELS = os.environ.get(
+    "GEMINI_MODELS", "gemini-3.5-flash,gemini-3.1-flash-lite,gemini-flash-lite-latest"
+).split(",")
+MODEL = MODELS[0]
 URL = "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
 
 
@@ -17,9 +21,9 @@ class GeminiError(RuntimeError):
 
 
 def generate_json(
-    prompt: str, schema: dict, system: str | None = None, model: str = MODEL, retries: int = 6
+    prompt: str, schema: dict, system: str | None = None, models: list[str] | None = None
 ) -> tuple[dict, dict]:
-    """Returns (parsed JSON, usageMetadata)."""
+    """Returns (parsed JSON, usageMetadata including the model that answered)."""
     key = os.environ.get("GEMINI_API_KEY")
     if not key:
         raise GeminiError("GEMINI_API_KEY is not set")
@@ -29,21 +33,38 @@ def generate_json(
     }
     if system:
         body["systemInstruction"] = {"parts": [{"text": system}]}
-    for attempt in range(retries):
-        r = httpx.post(
-            URL.format(model=model), headers={"x-goog-api-key": key}, json=body, timeout=120
-        )
-        if r.status_code in (429, 500, 503):
-            m = re.search(r'"retryDelay":\s*"(\d+)', r.text)
-            time.sleep(int(m.group(1)) + 1 if m else min(60, 5 * 2**attempt))
-            continue
-        if r.status_code != 200:
-            raise GeminiError(f"{r.status_code}: {r.text[:300]}")
-        data = r.json()
-        cand = (data.get("candidates") or [{}])[0]
-        parts = cand.get("content", {}).get("parts", [])
-        text = "".join(p.get("text", "") for p in parts if not p.get("thought"))
-        if not text:
-            raise GeminiError(f"empty response, finishReason={cand.get('finishReason')}")
-        return json.loads(text), data.get("usageMetadata", {})
-    raise GeminiError(f"still rate-limited after {retries} attempts")
+    errors = []
+    for model in models or MODELS:
+        for attempt in range(3):
+            try:
+                r = httpx.post(
+                    URL.format(model=model), headers={"x-goog-api-key": key}, json=body, timeout=30
+                )
+            except httpx.TimeoutException:
+                errors.append(f"{model}: timed out")
+                break  # too slow for a chat page: try the next model
+            if r.status_code == 429:
+                m = re.search(r'"retryDelay":\s*"(\d+)', r.text)
+                delay = int(m.group(1)) if m else None
+                if delay is not None and delay <= 15 and attempt < 2:
+                    time.sleep(delay + 1)  # per-minute limit: a short wait is enough
+                    continue
+                errors.append(f"{model}: quota exceeded")
+                break  # daily quota used up: try the next model now
+            if r.status_code in (500, 503) and attempt < 2:
+                time.sleep(2 * (attempt + 1))
+                continue
+            if r.status_code != 200:
+                errors.append(f"{model}: HTTP {r.status_code}")
+                break
+            data = r.json()
+            cand = (data.get("candidates") or [{}])[0]
+            parts = cand.get("content", {}).get("parts", [])
+            text = "".join(p.get("text", "") for p in parts if not p.get("thought"))
+            if not text:
+                errors.append(f"{model}: empty response ({cand.get('finishReason')})")
+                break
+            usage = data.get("usageMetadata", {})
+            usage["model"] = data.get("modelVersion", model)
+            return json.loads(text), usage
+    raise GeminiError("; ".join(errors) or "no Gemini model available")

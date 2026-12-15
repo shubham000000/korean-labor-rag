@@ -30,7 +30,14 @@ class Retriever:
     def __post_init__(self):
         self.chunks = {h.chunk_id: h for h in load_chunks(self.conn, self.method, self.model)}
         self.ids = list(self.chunks)
-        self.bm25 = BM25([tokenize(self.chunks[i].content) for i in self.ids])
+        self._bm25: BM25 | None = None
+
+    @property
+    def bm25(self) -> BM25:
+        # built on first keyword search only: vector-only serving never loads the Korean tokenizer
+        if self._bm25 is None:
+            self._bm25 = BM25([tokenize(self.chunks[i].content) for i in self.ids])
+        return self._bm25
 
     def vector(self, qvec: np.ndarray, k: int) -> list[Hit]:
         try:

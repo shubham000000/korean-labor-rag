@@ -8,6 +8,7 @@ POST /feedback  {"query_id": 1, "helpful": true, "comment": "..."}
 GET  /health
 """
 
+import os
 import re
 import threading
 import time
@@ -23,7 +24,13 @@ from labor_rag import db
 load_dotenv()
 
 STATIC = Path(__file__).parent / "static"
-METHOD, EMBED_MODEL, K = "article", "bge-m3", 5
+# gemini-embed works anywhere (no PyTorch), so it is the default and what Vercel uses.
+# Set EMBED_MODEL=bge-m3 to use the local model instead.
+METHOD, K = "article", 5
+EMBED_MODEL = os.environ.get("EMBED_MODEL", "gemini-embed")
+# Eval (eval/results/retrieval_gemini-embed.md): with Gemini embeddings, vector-only search beats
+# hybrid (hit@1 87% vs 79%). With bge-m3, hybrid is better (71% vs 68%).
+RETRIEVAL = os.environ.get("RETRIEVAL", "vector" if EMBED_MODEL == "gemini-embed" else "hybrid")
 
 app = FastAPI(title="Korean Labor Law Assistant", version="0.1.0")
 
@@ -81,7 +88,7 @@ def ask(body: AskIn) -> dict:
     embedder, retriever = _engine()
     q = body.question.strip()
     qvec = embedder.embed([q], is_query=True)[0]
-    hits = retriever.hybrid(q, qvec, K)
+    hits = retriever.vector(qvec, K) if RETRIEVAL == "vector" else retriever.hybrid(q, qvec, K)
     try:
         a = ANSWERERS["gemini"](q, hits)
     except Exception as e:
