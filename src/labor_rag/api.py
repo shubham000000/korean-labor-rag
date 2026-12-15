@@ -8,6 +8,7 @@ POST /feedback  {"query_id": 1, "helpful": true, "comment": "..."}
 GET  /health
 """
 
+import contextlib
 import os
 import re
 import threading
@@ -38,21 +39,37 @@ _state: dict = {}
 _lock = threading.Lock()
 
 
+def _safe(e: Exception) -> str:
+    """Error text that is safe to show: connection strings and keys removed."""
+    msg = re.sub(r"postgres(ql)?://\S+", "postgresql://***", str(e))
+    msg = re.sub(r"(AIza|AQ\.|sk-)[\w.-]+", "***", msg)
+    return f"{type(e).__name__}: {msg[:300]}"
+
+
 def _engine():
-    """Load the embedding model and keyword index once (about a minute on first use)."""
+    """Load the embedder and the chunk list once per server instance."""
     with _lock:
         if "retriever" not in _state:
             from labor_rag import embeddings
             from labor_rag.retrieve import Retriever
 
-            _state["embedder"] = embeddings.get(EMBED_MODEL)
-            _state["retriever"] = Retriever(db.connect(), METHOD, EMBED_MODEL)
+            try:
+                _state["embedder"] = embeddings.get(EMBED_MODEL)
+                _state["retriever"] = Retriever(db.connect(), METHOD, EMBED_MODEL)
+                _state.pop("error", None)
+            except Exception as e:
+                _state["error"] = _safe(e)
+                raise HTTPException(503, f"Search engine failed to start: {_state['error']}") from e
     return _state["embedder"], _state["retriever"]
 
 
 @app.on_event("startup")
 def _warm_up() -> None:
-    threading.Thread(target=_engine, daemon=True).start()
+    def run() -> None:
+        with contextlib.suppress(HTTPException):
+            _engine()
+
+    threading.Thread(target=run, daemon=True).start()
 
 
 def law_url(article_id: str) -> str:
@@ -76,8 +93,20 @@ def page() -> FileResponse:
 
 
 @app.get("/health")
-def health() -> dict[str, str]:
-    return {"status": "ok", "engine": "ready" if "retriever" in _state else "loading"}
+def health() -> dict:
+    engine = "ready" if "retriever" in _state else ("error" if "error" in _state else "loading")
+    out = {
+        "status": "ok",
+        "engine": engine,
+        "embedding_model": EMBED_MODEL,
+        "retrieval": RETRIEVAL,
+        # only whether they are set, never their values
+        "database_url_set": bool(os.environ.get("DATABASE_URL")),
+        "gemini_key_set": bool(os.environ.get("GEMINI_API_KEY")),
+    }
+    if "error" in _state:
+        out["error"] = _state["error"]
+    return out
 
 
 @app.post("/ask")
@@ -96,7 +125,11 @@ def ask(body: AskIn) -> dict:
     latency_ms = int((time.time() - t0) * 1000)
     lang = "ko" if re.search(r"[가-힣]", q) else "en"
 
-    with db.connect() as conn:
+    try:
+        conn = db.connect()
+    except Exception as e:
+        raise HTTPException(503, f"Database unavailable: {_safe(e)}") from e
+    with conn:
         query_id = conn.execute(
             """insert into query_logs (question, lang, answer, chunk_ids, chunk_method,
                    embedding_model, latency_ms, input_tokens, output_tokens, cost_usd)
@@ -137,6 +170,8 @@ def ask(body: AskIn) -> dict:
 @app.post("/feedback")
 def feedback(body: FeedbackIn) -> dict[str, bool]:
     with db.connect() as conn:
+        if not conn.execute("select 1 from query_logs where id = %s", (body.query_id,)).fetchone():
+            raise HTTPException(404, "Unknown query_id")
         conn.execute(
             "insert into feedback (query_id, helpful, comment) values (%s, %s, %s)",
             (body.query_id, body.helpful, body.comment),
