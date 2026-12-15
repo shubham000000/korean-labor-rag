@@ -1,7 +1,8 @@
 """Answer eval: an LLM answers all 40 questions from the best retrieval setup, then the same
 LLM grades each answer against the expected answer.
 
-    python scripts/eval_answers.py                # Gemini (free tier), article chunks + hybrid
+    python scripts/eval_answers.py                # what the live site runs: Gemini embeddings,
+                                                  # article chunks, vector search, Gemini answers
     python scripts/eval_answers.py --limit 3      # quick smoke test
     python scripts/eval_answers.py --llm claude   # Claude: costs money (about US$1-3 for all 40)
 
@@ -68,7 +69,8 @@ def grade(llm: str, q: dict, text: str) -> dict:
 
 def main() -> None:
     p = argparse.ArgumentParser()
-    p.add_argument("--model", choices=list(embeddings.MODELS), default="bge-m3")
+    p.add_argument("--model", choices=list(embeddings.MODELS), default="gemini-embed")
+    p.add_argument("--retrieval", choices=["vector", "hybrid"], default="vector")
     p.add_argument("--method", default="article")
     p.add_argument("--limit", type=int, default=0)
     p.add_argument("--llm", choices=list(ANSWERERS), default="gemini")
@@ -94,7 +96,8 @@ def main() -> None:
     with db.connect() as conn:
         r = Retriever(conn, args.method, args.model)
         for q in questions:
-            hits = r.hybrid(q["question"], vec_of[q["question"]], K)
+            v = vec_of[q["question"]]
+            hits = r.vector(v, K) if args.retrieval == "vector" else r.hybrid(q["question"], v, K)
             a = answer(q["question"], hits)
             time.sleep(args.pause)
             in_scope = bool(q["sources"])
@@ -146,7 +149,7 @@ def main() -> None:
 
     lat = [x["latency_s"] for x in rows]
     lines = [
-        f"# Answer eval: {LLM_NAMES[args.llm]}, {args.method} chunks + hybrid retrieval ({args.model})\n",
+        f"# Answer eval: {LLM_NAMES[args.llm]}, {args.method} chunks + {args.retrieval} retrieval ({args.model})\n",
         f"{len(ins)} in-scope and {len(oos)} out-of-scope questions; top {K} chunks per question.\n",
         "| metric | all | ko | en |",
         "|---|---|---|---|",

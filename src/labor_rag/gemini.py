@@ -9,8 +9,10 @@ import time
 import httpx
 
 # Free-tier quotas are per model, so when one is used up we move to the next instead of waiting.
+# flash-lite first: on the free tier it answers in ~3 s, while gemini-3.5-flash took 30-60 s
+# (measured 2026-12-15). Answer quality of this setup: eval/results/answers_gemini.md.
 MODELS = os.environ.get(
-    "GEMINI_MODELS", "gemini-3.5-flash,gemini-3.1-flash-lite,gemini-flash-lite-latest"
+    "GEMINI_MODELS", "gemini-3.1-flash-lite,gemini-flash-lite-latest,gemini-3.5-flash"
 ).split(",")
 MODEL = MODELS[0]
 URL = "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
