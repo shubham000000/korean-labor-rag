@@ -1,30 +1,58 @@
 # Korean Labor RAG
 
-**Live demo:** https://korean-labor-rag-six.vercel.app · API docs: https://korean-labor-rag-six.vercel.app/docs
+**Live demo:** https://shubham000000.github.io/korean-labor-rag/ · API docs: https://korean-labor-rag-six.vercel.app/docs
 
-A Korean–English question-answering assistant over public Korean employment rules
-(근로기준법, 고용노동부 FAQs on 연차 and 퇴직금), with citations, a measured evaluation, and a
-production deployment on AWS.
+Ask about Korean employment law in Korean or English (annual leave, severance pay, dismissal,
+working hours, wages) and get a short answer that cites the exact law articles. It answers only
+from the law text, and says so when the law does not cover the question.
 
-## Tools and technologies
+## Results
 
-| Area | Choice | Why |
-|---|---|---|
-| Language | Python 3.11 | |
-| API | FastAPI + Uvicorn | async, typed, auto docs |
-| Database + vector store | Supabase (managed Postgres + pgvector), Seoul region | one database for vectors, logs and feedback; free tier, no local DB to run |
-| Embeddings (compare 2) | `BAAI/bge-m3` (open, multilingual) vs. an API embedding (OpenAI `text-embedding-3-large` or Cohere multilingual) | the core of the eval |
-| Korean text | article-aware chunking (조 / ①② paragraphs) vs. fixed-size; `kiwipiepy` later for keyword search | chunking is one axis of the eval |
-| Reranker (optional) | `BAAI/bge-reranker-v2-m3` | better top-k |
-| LLM | Claude or GPT via API | answer generation with citations |
-| Orchestration | plain Python first; LlamaIndex or LangChain only if it saves real code | keeps the pipeline readable |
-| Evaluation | own script + `ragas` | retrieval hit rate, answer correctness, citation accuracy |
-| Experiment tracking | MLflow or a results CSV in the repo | compare runs |
-| Observability | structured JSON logs, Langfuse (optional) | latency and cost per question |
-| Feedback + dashboard | thumbs up/down table in Postgres, Streamlit dashboard | |
-| Packaging | Docker, docker-compose locally | |
-| Cloud | AWS: ECR, ECS Fargate, Secrets Manager, CloudWatch (database on Supabase) | Seoul region `ap-northeast-2` |
-| CI/CD | GitHub Actions | lint, test, build, deploy via OIDC |
+Measured on 40 questions (20 Korean, 20 English; 2 are deliberately not covered by these laws):
+
+| Metric | Result |
+|---|---|
+| Correct answers (graded by an LLM against reference answers) | 87% (Korean 95%, English 79%) |
+| Answers citing an expected article | 92% |
+| Right article in the top 5 search results | 95% |
+| Out-of-scope questions refused | 2 of 2 |
+| Median time to write an answer | 5.3 s |
+
+The failures are listed too: [answers](eval/results/answers_gemini.md),
+[search with Gemini embeddings](eval/results/retrieval_gemini-embed.md),
+[search with bge-m3](eval/results/retrieval_bge-m3.md).
+The answer model also did the grading, so read the 87% as an estimate.
+
+## How it works
+
+```
+chat page (GitHub Pages)
+   -> API (FastAPI on Vercel, Seoul)
+        1. embed the question           Gemini embeddings
+        2. find the 5 closest chunks    index file shipped with the app (381 chunks)
+        3. write a cited answer         Gemini
+        4. log the question, optional   Supabase Postgres
+```
+
+- **Search does not need a database.** The first version searched in Supabase (pgvector), and the
+  demo broke when that database became unavailable. With 381 chunks, comparing against every
+  vector in memory is instant and gives the same ranking. pgvector is still supported:
+  set `SEARCH_BACKEND=supabase`.
+- **Logging is optional.** If Supabase is missing or down, answers still work; only the question
+  log and the 👍/👎 buttons are switched off.
+- `/health` returns 503 when search cannot start, so an uptime monitor can notice.
+
+## Tools
+
+| Area | Choice |
+|---|---|
+| API | Python 3.11, FastAPI |
+| Embeddings | Gemini (live site); `BAAI/bge-m3` compared in the eval |
+| Search | cosine similarity over an index file, or Supabase pgvector; BM25 with `kiwipiepy` for Korean keyword and hybrid search |
+| Reranker (eval only) | `BAAI/bge-reranker-v2-m3` |
+| Answers | Gemini free tier; Claude is supported in the eval script |
+| Hosting | GitHub Pages (page), Vercel (API) |
+| CI | GitHub Actions: ruff, pytest, Docker build |
 
 ## Data
 
@@ -50,41 +78,39 @@ paragraphs and the addenda (부칙).
 | `fixed` | each law cut every 500 characters (50 overlap), ignoring article boundaries | 280 |
 | `article` | one chunk per article, split at ①② paragraphs when long, each chunk starts with its law and article | 381 |
 
-## Evaluation plan
+## Evaluation
 
-- `eval/questions.jsonl`: 40 questions, 20 Korean and 20 English, each with the expected answer and
-  the source articles. Two (`ko-20`, `en-20`) are deliberately not covered by these laws:
-  the right answer is to say so, not to guess.
-- Grid: 2 chunking methods × 2 embedding models = 4 runs.
-- Report per run: retrieval hit@5 (was a source article retrieved?), answer correctness,
-  citation correctness, refusal on the out-of-scope questions, latency p50/p95, cost per question.
-- Publish the failures, not just the averages.
+- `eval/questions.jsonl`: each question has the expected answer and its source articles.
+- `scripts/eval_retrieval.py` compares 2 chunking methods × 2 embedding models × search modes
+  (needs Supabase, where all the runs are stored).
+- `scripts/eval_answers.py` answers all 40 questions with the live setup and grades them.
 
-## Database setup (Supabase)
+After changing the laws or the chunking, delete the matching file in `data/cache/` and run
+`python scripts/build_index.py`. A test fails if the shipped index no longer matches the law text.
 
-1. Create a project at supabase.com and pick the **Seoul (ap-northeast-2)** region.
-2. In **SQL Editor**, run `supabase/migrations/0001_init.sql`. It enables pgvector and creates
-   `documents`, `chunks`, `query_logs`, `feedback` and the `match_chunks` search function.
-3. **Project Settings > Database > Connection string**: copy the **Session pooler** URL into
-   `.env` as `DATABASE_URL`. The direct connection is IPv6-only, which many networks lack.
-4. Never commit `.env` (it is in `.gitignore`). For deployment, put `DATABASE_URL` in
-   AWS Secrets Manager, not in GitHub.
+## Database setup (optional)
 
-The dashboard can read `query_logs` and `feedback` straight from Supabase.
+Only needed for question logs, feedback and the retrieval eval.
+
+1. Create a project at supabase.com in the **Seoul (ap-northeast-2)** region.
+2. In **SQL Editor**, run the files in `supabase/migrations/` in order.
+3. Copy the **Session pooler** connection string into `.env` as `DATABASE_URL` (and into the
+   Vercel environment variables for the live site). Never commit `.env`.
 
 ## Run locally
 
 ```bash
 python -m venv .venv && source .venv/bin/activate
 pip install -e ".[dev]"
-cp .env.example .env         # paste your Supabase connection string
+cp .env.example .env         # add GEMINI_API_KEY; DATABASE_URL is optional
 uvicorn labor_rag.api:app --reload
 pytest
 ```
 
 ## CI/CD
 
-- `ci.yml`: on every push and pull request, runs ruff, the tests, and a Docker build.
-- `cd.yml`: on push to `main`, builds the image, pushes it to ECR and redeploys the ECS service.
-  It is skipped until you set these repository **variables**: `AWS_ROLE_ARN`, `ECR_REPOSITORY`,
-  `ECS_CLUSTER`, `ECS_SERVICE`. It authenticates with GitHub OIDC, so no AWS keys are stored in GitHub.
+- `ci.yml`: on every push to `main` and every pull request, runs ruff, the tests and a Docker build.
+- `pages.yml`: publishes the chat page to GitHub Pages.
+- Vercel hosts the API.
+- `cd.yml`: a template for AWS (ECR + ECS), **not in use**. It is skipped unless `AWS_ROLE_ARN` is
+  set, and it still needs a step that points the ECS service at the new image.

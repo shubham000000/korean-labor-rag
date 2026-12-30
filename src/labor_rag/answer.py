@@ -43,6 +43,7 @@ class Answer:
     latency_s: float
     citations: list[dict] = field(default_factory=list)
     cost_usd: float = 0.0  # 0 on Gemini's free tier
+    model: str = ""  # the model that actually answered (Gemini may fall back to another)
 
 
 def _documents(hits: list[Hit]) -> list[dict]:
@@ -97,6 +98,7 @@ def answer_claude(question: str, hits: list[Hit], client=None) -> Answer:
         output_tokens=u.output_tokens,
         latency_s=latency,
         citations=citations,
+        model=response.model,
         cost_usd=(
             u.input_tokens * CLAUDE_PRICE_PER_MTOK["input"]
             + u.output_tokens * CLAUDE_PRICE_PER_MTOK["output"]
@@ -126,7 +128,9 @@ GEMINI_SCHEMA = {
 }
 
 
-def answer_gemini(question: str, hits: list[Hit], client=None) -> Answer:
+def answer_gemini(
+    question: str, hits: list[Hit], client=None, budget_s: float | None = None
+) -> Answer:
     docs = "\n\n".join(
         f"[{i}] {', '.join(h.article_ids)}\n{h.content}" for i, h in enumerate(hits, 1)
     )
@@ -136,7 +140,7 @@ def answer_gemini(question: str, hits: list[Hit], client=None) -> Answer:
         f'If the documents do not answer the question, set not_covered to true and start the answer with "{NOT_COVERED}:".'
     )
     t0 = time.time()
-    data, usage = gemini.generate_json(prompt, GEMINI_SCHEMA, system=SYSTEM)
+    data, usage = gemini.generate_json(prompt, GEMINI_SCHEMA, system=SYSTEM, budget_s=budget_s)
     latency = time.time() - t0
     text = data["answer"].strip()
     cited: list[str] = []
@@ -153,6 +157,7 @@ def answer_gemini(question: str, hits: list[Hit], client=None) -> Answer:
         output_tokens=usage.get("candidatesTokenCount", 0) + usage.get("thoughtsTokenCount", 0),
         latency_s=latency,
         citations=[{"document": n - 1} for n in nums],
+        model=usage.get("model", gemini.MODEL),
     )
 
 

@@ -10,6 +10,7 @@ Writes eval/results/answers_<llm>.md and .jsonl.
 """
 
 import argparse
+import contextlib
 import json
 import statistics
 import time
@@ -19,6 +20,7 @@ import numpy as np
 
 from labor_rag import db, embeddings, gemini
 from labor_rag.answer import ANSWERERS, LLM_NAMES
+from labor_rag.file_index import FileRetriever
 from labor_rag.retrieve import Retriever
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -93,8 +95,14 @@ def main() -> None:
 
     answer = ANSWERERS[args.llm]
     rows = []
-    with db.connect() as conn:
-        r = Retriever(conn, args.method, args.model)
+    # like the live site: the shipped index when there is one, otherwise Supabase
+    use_file = args.model == "gemini-embed" and args.method == "article"
+    with contextlib.nullcontext() if use_file else db.connect() as conn:
+        r = (
+            FileRetriever(args.method, args.model)
+            if use_file
+            else Retriever(conn, args.method, args.model)
+        )
         for q in questions:
             v = vec_of[q["question"]]
             hits = r.vector(v, K) if args.retrieval == "vector" else r.hybrid(q["question"], v, K)
