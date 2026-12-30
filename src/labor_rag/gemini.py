@@ -2,6 +2,7 @@
 over the rate limit it returns 429, which we wait out."""
 
 import json
+import math
 import os
 import re
 import time
@@ -23,9 +24,15 @@ class GeminiError(RuntimeError):
 
 
 def generate_json(
-    prompt: str, schema: dict, system: str | None = None, models: list[str] | None = None
+    prompt: str,
+    schema: dict,
+    system: str | None = None,
+    models: list[str] | None = None,
+    budget_s: float | None = None,
 ) -> tuple[dict, dict]:
-    """Returns (parsed JSON, usageMetadata including the model that answered)."""
+    """Returns (parsed JSON, usageMetadata including the model that answered).
+
+    budget_s: give up after about this long in total, so a chat user is not left waiting."""
     key = os.environ.get("GEMINI_API_KEY")
     if not key:
         raise GeminiError("GEMINI_API_KEY is not set")
@@ -36,11 +43,18 @@ def generate_json(
     if system:
         body["systemInstruction"] = {"parts": [{"text": system}]}
     errors = []
+    deadline = time.monotonic() + (budget_s if budget_s is not None else math.inf)
     for model in models or MODELS:
         for attempt in range(3):
+            left = deadline - time.monotonic()
+            if left < 1:
+                raise GeminiError("; ".join([*errors, "out of time"]))
             try:
                 r = httpx.post(
-                    URL.format(model=model), headers={"x-goog-api-key": key}, json=body, timeout=30
+                    URL.format(model=model),
+                    headers={"x-goog-api-key": key},
+                    json=body,
+                    timeout=min(30, left),
                 )
             except httpx.TimeoutException:
                 errors.append(f"{model}: timed out")
@@ -48,7 +62,7 @@ def generate_json(
             if r.status_code == 429:
                 m = re.search(r'"retryDelay":\s*"(\d+)', r.text)
                 delay = int(m.group(1)) if m else None
-                if delay is not None and delay <= 15 and attempt < 2:
+                if delay is not None and delay <= 15 and delay + 2 < left and attempt < 2:
                     time.sleep(delay + 1)  # per-minute limit: a short wait is enough
                     continue
                 errors.append(f"{model}: quota exceeded")

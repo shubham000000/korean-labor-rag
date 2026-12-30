@@ -94,6 +94,10 @@ class GeminiEmbedding:
     def _batch(self, texts: list[str], task: str) -> list[list[float]]:
         import time
 
+        # Ingest can wait out the rate limit; someone waiting for an answer cannot.
+        query = task == "RETRIEVAL_QUERY" and len(texts) == 1
+        waits = [1, 3] if query else [5, 10, 20, 40, 60]
+
         body = {
             "requests": [
                 {
@@ -105,10 +109,15 @@ class GeminiEmbedding:
                 for t in texts
             ]
         }
-        for attempt in range(6):
-            r = self.client.post(f"/models/{self.model}:batchEmbedContents", json=body)
+        for wait in [*waits, None]:
+            r = self.client.post(
+                f"/models/{self.model}:batchEmbedContents",
+                json=body,
+                timeout=10 if query else 120,
+            )
             if r.status_code in (429, 500, 503):
-                time.sleep(min(60, 5 * 2**attempt))
+                if wait is not None:
+                    time.sleep(wait)
                 continue
             r.raise_for_status()
             return [e["values"] for e in r.json()["embeddings"]]

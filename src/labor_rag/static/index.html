@@ -55,6 +55,9 @@
   General information, not legal advice. Sources: 근로기준법, 근로자퇴직급여 보장법 and their 시행령 (current text from law.go.kr). Don't enter personal information.</p>
 </main>
 <script>
+// On GitHub Pages this page is only static files, so it calls the API hosted on Vercel.
+const API = location.hostname.endsWith("github.io") ? "https://korean-labor-rag-six.vercel.app" : "";
+let cards = 0;
 const examples = [
   "입사 1년 안 됐는데 연차 있어요?", "퇴직금은 어떤 근로자가 받을 수 있나요?", "야간근로 수당은 얼마나 더 받나요?",
   "Can my employer fire me without notice?", "How long is maternity leave in Korea?", "How many days of paternity leave do fathers get?"
@@ -70,11 +73,11 @@ async function ask() {
   const question = $("q").value.trim();
   if (question.length < 2) return;
   $("go").disabled = true;
-  $("status").textContent = "Searching the law and writing an answer… (the first question after starting takes about a minute)";
+  $("status").textContent = "Searching the law and writing an answer… (usually 5 to 15 seconds)";
   try {
-    const r = await fetch("/ask", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ question }) });
-    const data = await r.json();
-    if (!r.ok) throw new Error(data.detail || r.statusText);
+    const r = await fetch(API + "/ask", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ question }) });
+    const data = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(typeof data.detail === "string" ? data.detail : `The server could not answer (${r.status}). Please try again.`);
     render(question, data);
     $("status").textContent = "";
   } catch (err) {
@@ -83,7 +86,7 @@ async function ask() {
 }
 
 function render(question, d) {
-  const id = `a${d.query_id}`;
+  const id = `a${++cards}`;
   let html = esc(d.answer).replace(/\[([\d,\s]+)\]/g, (_, nums) =>
     nums.split(",").map((n) => n.trim()).filter(Boolean).map((n) => `<sup><a href="#${id}-s${n}" onclick="document.getElementById('${id}-s${n}').open=true">[${n}]</a></sup>`).join(""));
   const sources = d.sources.map((s) => `
@@ -100,13 +103,14 @@ function render(question, d) {
     ${sources}
     <div class="meta">
       <span>${(d.latency_ms / 1000).toFixed(1)} s · ${esc(d.model)}</span>
-      <span>Helpful?</span>
-      <button type="button" data-h="true">👍</button><button type="button" data-h="false">👎</button>
+      ${d.query_id == null ? "" : `<span>Helpful?</span>
+      <button type="button" data-h="true">👍</button><button type="button" data-h="false">👎</button>`}
     </div>`;
   card.querySelectorAll(".meta button").forEach((b) => b.onclick = async () => {
+    const r = await fetch(API + "/feedback", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ query_id: d.query_id, helpful: b.dataset.h === "true" }) }).catch(() => null);
+    if (!r || !r.ok) { $("status").textContent = "Feedback could not be saved."; return; }
     card.querySelectorAll(".meta button").forEach((x) => x.classList.remove("picked"));
     b.classList.add("picked");
-    await fetch("/feedback", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ query_id: d.query_id, helpful: b.dataset.h === "true" }) });
   });
   $("out").prepend(card);
 }

@@ -16,7 +16,7 @@ def settings() -> Settings:
     return Settings()
 
 
-def connect():
+def connect(timeout_s: int = 10):
     import psycopg
     from pgvector.psycopg import register_vector
 
@@ -30,7 +30,7 @@ def connect():
     conn = psycopg.connect(
         url,
         prepare_threshold=None,
-        connect_timeout=10,
+        connect_timeout=timeout_s,
         keepalives=1,
         keepalives_idle=15,
         keepalives_interval=5,

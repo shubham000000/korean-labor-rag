@@ -36,7 +36,7 @@ build-backend = "setuptools.build_meta"
 where = ["src"]
 
 [tool.setuptools.package-data]
-labor_rag = ["static/*"]
+labor_rag = ["static/*", "index/*"]
 
 [tool.vercel]
 entrypoint = "app:app"
